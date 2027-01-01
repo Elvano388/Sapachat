@@ -1,0 +1,6 @@
+{
+  "name": "SapaChat",
+  "description": "Aplikasi pesan instan real-time dan panggilan video/suara dengan tampilan akrab seperti WhatsApp.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
