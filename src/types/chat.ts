@@ -58,6 +58,13 @@ export interface AdminUserRow {
   updatedAt: number;
 }
 
+export interface AdminStorageStatus {
+  mode: 'postgres' | 'file';
+  persistent: boolean;
+  databaseConfigured: boolean;
+  lastError: string | null;
+}
+
 export interface AdminOverviewResponse {
   stats: {
     totalUsers: number;
@@ -67,6 +74,7 @@ export interface AdminOverviewResponse {
     totalChats: number;
     totalStatuses: number;
   };
+  storage?: AdminStorageStatus;
   users: AdminUserRow[];
 }
 

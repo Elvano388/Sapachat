@@ -4,6 +4,8 @@ import {
   Ban,
   CheckCircle2,
   Crown,
+  Database,
+  Download,
   Loader2,
   LogOut,
   QrCode,
@@ -105,6 +107,13 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
   const [uploadingQr, setUploadingQr] = useState(false);
   const [topUpMessage, setTopUpMessage] = useState<string | null>(null);
   const [topUpError, setTopUpError] = useState<string | null>(null);
+
+  // Storage backup & restore state
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const checkStatus = useCallback(async (token: string | null) => {
     setLoadingStatus(true);
@@ -474,6 +483,69 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
       });
   }, [overview, blockSearch, blockFilter]);
 
+  const handleDownloadBackup = async () => {
+    if (!adminToken) return;
+    setDownloadingBackup(true);
+    setBackupError(null);
+    setBackupMessage(null);
+    try {
+      const res = await fetch('/api/admin/backup', {
+        headers: {
+          'X-Requested-With': 'sapachat',
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`Gagal mengunduh backup (${res.status}).`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sapachat-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupMessage('File backup berhasil diunduh.');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Gagal mengunduh backup.');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleRestoreBackupChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !adminToken) return;
+    setRestoringBackup(true);
+    setBackupError(null);
+    setBackupMessage(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await adminFetch<{ ok: boolean; users: number; chats: number; messages: number }>(
+        '/api/admin/restore',
+        adminToken,
+        {
+          method: 'POST',
+          body: JSON.stringify(parsed),
+        }
+      );
+      setBackupMessage(
+        `Backup dipulihkan: ${res.users} akun, ${res.chats} obrolan, ${res.messages} pesan.`
+      );
+      await loadOverview(adminToken);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'File backup tidak valid atau gagal dipulihkan.'
+      );
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
   if (loadingStatus) {
     return (
       <div className="min-h-screen bg-[#F0F2F5] dark:bg-[#0B141A] flex flex-col items-center justify-center px-6">
@@ -699,6 +771,103 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
           <div className="px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 text-xs text-rose-700 dark:text-rose-300">
             {dashboardError}
           </div>
+        )}
+
+        {overview?.storage && (
+          <section
+            className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              overview.storage.persistent
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50'
+                : 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50'
+            }`}
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  overview.storage.persistent
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-500 text-white'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p
+                  className={`text-xs sm:text-sm font-semibold ${
+                    overview.storage.persistent
+                      ? 'text-emerald-900 dark:text-emerald-200'
+                      : 'text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  {overview.storage.persistent
+                    ? 'Penyimpanan Permanen Aktif (PostgreSQL)'
+                    : 'Penyimpanan Sementara (File Lokal) — Data Bisa Hilang Saat Deploy'}
+                </p>
+                <p
+                  className={`text-[11px] leading-relaxed mt-0.5 ${
+                    overview.storage.persistent
+                      ? 'text-emerald-800/90 dark:text-emerald-300/90'
+                      : 'text-amber-800/90 dark:text-amber-300/90'
+                  }`}
+                >
+                  {overview.storage.persistent
+                    ? 'Semua akun, sesi, obrolan, kontak, status, dan media tersimpan permanen di PostgreSQL.'
+                    : 'Tambahkan DATABASE_URL PostgreSQL (mis. Neon / Supabase) di Environment Render agar akun & data tidak hilang saat redeploy atau restart.'}
+                </p>
+                {overview.storage.lastError && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-1 break-words">
+                    Error database terakhir: {overview.storage.lastError}
+                  </p>
+                )}
+                {backupMessage && (
+                  <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 mt-1">
+                    {backupMessage}
+                  </p>
+                )}
+                {backupError && (
+                  <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300 mt-1">
+                    {backupError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                disabled={downloadingBackup}
+                className="h-9 px-3 rounded-lg bg-white dark:bg-[#111B21] border border-[#D1D7DB] dark:border-[#2A3942] text-xs font-semibold text-[#111B21] dark:text-[#E9EDEF] hover:bg-[#F5F6F6] dark:hover:bg-[#202C33] flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                {downloadingBackup ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>Unduh Backup</span>
+              </button>
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleRestoreBackupChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => backupFileInputRef.current?.click()}
+                disabled={restoringBackup}
+                className="h-9 px-3 rounded-lg bg-[#008069] hover:bg-[#006B58] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                {restoringBackup ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>Pulihkan</span>
+              </button>
+            </div>
+          </section>
         )}
 
         {/* TAB 1: EDIT ANGGOTA VIP */}

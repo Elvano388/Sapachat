@@ -1006,7 +1006,13 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, onlineUsers: clientsByUid.size });
+    const persistent = pgStorage.isReady();
+    res.json({
+      ok: true,
+      onlineUsers: clientsByUid.size,
+      storage: persistent ? 'postgres' : 'file',
+      persistent,
+    });
   });
 
   app.get('/api/ice-servers', (_req, res) => {
@@ -1034,7 +1040,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/guest', checkAuthRateLimit, (req, res) => {
+  app.post('/api/auth/guest', checkAuthRateLimit, async (req, res) => {
     try {
       if (!isAllowedOriginOrHeader(req)) {
         res.status(403).json({ error: 'Permintaan tidak valid.' });
@@ -1075,7 +1081,7 @@ async function startServer() {
       };
       store.users.push(user);
       const rawToken = createSession(user.uid);
-      scheduleSave();
+      await flushSaveAsync();
 
       setSessionCookie(res, rawToken);
       broadcastAll({ type: 'sync:directory' });
@@ -1143,7 +1149,7 @@ async function startServer() {
       };
       store.users.push(user);
       const rawToken = createSession(user.uid);
-      scheduleSave();
+      await flushSaveAsync();
 
       setSessionCookie(res, rawToken);
       broadcastAll({ type: 'sync:directory' });
@@ -1185,6 +1191,7 @@ async function startServer() {
         return;
       }
       const rawToken = createSession(user.uid);
+      await flushSaveAsync();
       setSessionCookie(res, rawToken);
       res.json({
         user: toPublicUser(user),
@@ -1197,13 +1204,14 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     if (!isAllowedOriginOrHeader(req) && !req.headers.authorization?.startsWith('Bearer ')) {
       res.status(403).json({ error: 'Permintaan tidak valid.' });
       return;
     }
     const token = extractRawTokenFromHeaders(req.headers);
     revokeSession(token);
+    await flushSaveAsync();
     clearSessionCookie(res);
     res.json({ ok: true });
   });
@@ -2443,7 +2451,7 @@ async function startServer() {
       }
       store.adminCredential = { salt, hash, updatedAt: Date.now() };
       const token = createAdminSession();
-      flushSave();
+      await flushSaveAsync();
       res.status(201).json({ token, source: 'claimed' });
     } catch (err) {
       console.error('Admin setup error:', err);
@@ -2472,6 +2480,7 @@ async function startServer() {
         return;
       }
       const token = createAdminSession();
+      await flushSaveAsync();
       res.json({ token, source: getAdminPasscodeSource() });
     } catch (err) {
       console.error('Admin login error:', err);
@@ -2479,7 +2488,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/logout', (req, res) => {
+  app.post('/api/admin/logout', async (req, res) => {
     if (!isAllowedOriginOrHeader(req)) {
       res.status(403).json({ error: 'Permintaan tidak valid.' });
       return;
@@ -2488,7 +2497,7 @@ async function startServer() {
     if (rawToken && Array.isArray(store.adminSessions)) {
       const tokenHash = hashToken(rawToken);
       store.adminSessions = store.adminSessions.filter((s) => s.tokenHash !== tokenHash);
-      scheduleSave();
+      await flushSaveAsync();
     }
     res.json({ ok: true });
   });
@@ -2519,6 +2528,7 @@ async function startServer() {
       });
     const vipUsers = users.filter((u) => u.isVip).length;
     const blockedUsers = users.filter((u) => u.isBlocked).length;
+    const persistent = pgStorage.isReady();
     res.json({
       stats: {
         totalUsers: users.length,
@@ -2528,9 +2538,80 @@ async function startServer() {
         totalChats: store.chats.length,
         totalStatuses: store.statuses.filter((s) => s.expiresAt > Date.now()).length,
       },
+      storage: {
+        mode: persistent ? 'postgres' : 'file',
+        persistent,
+        databaseConfigured: pgStorage.isEnabled(),
+        lastError: pgStorage.getLastError(),
+      },
       users,
     });
   });
+
+  app.get('/api/admin/backup', requireAdmin, (_req, res) => {
+    const exportedAt = new Date().toISOString();
+    const safeName = `sapachat-backup-${exportedAt.slice(0, 10)}.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(
+      JSON.stringify(
+        {
+          version: 1,
+          exportedAt,
+          data: store,
+        },
+        null,
+        2
+      )
+    );
+  });
+
+  app.post(
+    '/api/admin/restore',
+    requireAdmin,
+    express.json({ limit: '25mb' }),
+    async (req, res) => {
+      if (!isAllowedOriginOrHeader(req)) {
+        res.status(403).json({ error: 'Permintaan tidak valid.' });
+        return;
+      }
+      const rawBody = req.body as { data?: Partial<DataStore> } | Partial<DataStore> | null;
+      const candidate =
+        rawBody && typeof rawBody === 'object' && 'data' in rawBody && rawBody.data && typeof rawBody.data === 'object'
+          ? rawBody.data
+          : rawBody;
+      if (!candidate || typeof candidate !== 'object' || !Array.isArray((candidate as Partial<DataStore>).users)) {
+        res.status(400).json({ error: 'Format file backup tidak valid.' });
+        return;
+      }
+      const normalized = normalizeStore(candidate as Partial<DataStore>);
+      // Preserve current admin credentials & active admin sessions if missing in backup
+      if (!normalized.adminCredential && store.adminCredential) {
+        normalized.adminCredential = store.adminCredential;
+      }
+      const activeAdminHashes = new Set((normalized.adminSessions || []).map((s) => s.tokenHash));
+      const mergedAdminSessions = [...(normalized.adminSessions || [])];
+      for (const s of store.adminSessions || []) {
+        if (!activeAdminHashes.has(s.tokenHash) && s.expiresAt > Date.now()) {
+          mergedAdminSessions.push(s);
+        }
+      }
+      normalized.adminSessions = mergedAdminSessions;
+
+      Object.assign(store, normalized);
+      await flushSaveAsync();
+      broadcastAll({ type: 'sync:directory' });
+      broadcastAll({ type: 'sync:chats' });
+      broadcastAll({ type: 'sync:statuses' });
+      res.json({
+        ok: true,
+        users: store.users.length,
+        chats: store.chats.length,
+        messages: store.messages.length,
+      });
+    }
+  );
 
   app.patch('/api/admin/users/:uid/vip', requireAdmin, async (req, res) => {
     if (!isAllowedOriginOrHeader(req)) {
@@ -2830,10 +2911,16 @@ async function startServer() {
   process.once('SIGINT', handleShutdown);
 
   server.listen(PORT, '0.0.0.0', () => {
-    const storageDesc = pgStorage.isReady() ? 'postgres' : `file: ${DATA_DIR}`;
+    const persistent = pgStorage.isReady();
+    const storageDesc = persistent ? 'postgres' : `file: ${DATA_DIR}`;
     console.log(
       `SapaChat server running on http://0.0.0.0:${PORT} (storage: ${storageDesc}, users: ${store.users.length}, sessions: ${store.sessions.length})`
     );
+    if (!persistent) {
+      console.warn(
+        '[PERINGATAN] DATABASE_URL belum aktif! Data akun/chat disimpan di disk lokal sementara dan akan hilang setiap kali Render deploy ulang atau restart.'
+      );
+    }
   });
 }
 

@@ -42,6 +42,7 @@ class PostgresStorage {
   private saveQueue: Promise<void> = Promise.resolve();
   private latestPendingPayload: string | null = null;
   private writeLoopRunning = false;
+  private lastError: string | null = null;
 
   isEnabled(): boolean {
     return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.trim().length > 0);
@@ -51,57 +52,68 @@ class PostgresStorage {
     return this.ready && this.pool !== null;
   }
 
+  getLastError(): string | null {
+    return this.lastError;
+  }
+
   async init(): Promise<unknown | null> {
     const rawUrl = process.env.DATABASE_URL?.trim();
     if (!rawUrl) {
+      this.lastError = null;
       return null;
     }
 
-    const ssl = resolveSslConfig(rawUrl);
-    this.pool = new Pool({
-      connectionString: rawUrl,
-      ...(ssl !== undefined ? { ssl } : {}),
-      max: 5,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 15_000,
-    });
+    try {
+      const ssl = resolveSslConfig(rawUrl);
+      this.pool = new Pool({
+        connectionString: rawUrl,
+        ...(ssl !== undefined ? { ssl } : {}),
+        max: 5,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 15_000,
+      });
 
-    await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS sapachat_store (
-        id TEXT PRIMARY KEY,
-        payload JSONB NOT NULL,
-        updated_at BIGINT NOT NULL
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS sapachat_store (
+          id TEXT PRIMARY KEY,
+          payload JSONB NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+      `);
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS sapachat_media (
+          bucket TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          data BYTEA NOT NULL,
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (bucket, filename)
+        );
+      `);
+
+      const mediaRes = await this.pool.query<{ bucket: string; filename: string }>(
+        'SELECT bucket, filename FROM sapachat_media'
       );
-    `);
-
-    await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS sapachat_media (
-        bucket TEXT NOT NULL,
-        filename TEXT NOT NULL,
-        mime TEXT NOT NULL,
-        data BYTEA NOT NULL,
-        updated_at BIGINT NOT NULL,
-        PRIMARY KEY (bucket, filename)
-      );
-    `);
-
-    const mediaRes = await this.pool.query<{ bucket: string; filename: string }>(
-      'SELECT bucket, filename FROM sapachat_media'
-    );
-    this.mediaKeys.clear();
-    for (const row of mediaRes.rows) {
-      if (ALLOWED_BUCKETS.has(row.bucket as MediaBucket) && SAFE_MEDIA_FILENAME_REGEX.test(row.filename)) {
-        this.mediaKeys.add(makeMediaKey(row.bucket as MediaBucket, row.filename));
+      this.mediaKeys.clear();
+      for (const row of mediaRes.rows) {
+        if (ALLOWED_BUCKETS.has(row.bucket as MediaBucket) && SAFE_MEDIA_FILENAME_REGEX.test(row.filename)) {
+          this.mediaKeys.add(makeMediaKey(row.bucket as MediaBucket, row.filename));
+        }
       }
+
+      const storeRes = await this.pool.query<{ payload: unknown }>(
+        'SELECT payload FROM sapachat_store WHERE id = $1',
+        ['main']
+      );
+
+      this.ready = true;
+      this.lastError = null;
+      return storeRes.rows[0]?.payload ?? null;
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      throw err;
     }
-
-    const storeRes = await this.pool.query<{ payload: unknown }>(
-      'SELECT payload FROM sapachat_store WHERE id = $1',
-      ['main']
-    );
-
-    this.ready = true;
-    return storeRes.rows[0]?.payload ?? null;
   }
 
   queueStoreSave(serializedJson: string): Promise<void> {
@@ -117,6 +129,7 @@ class PostgresStorage {
   }
 
   private async drainSaveQueue(): Promise<void> {
+    let consecutiveFailures = 0;
     try {
       while (this.latestPendingPayload !== null && this.pool) {
         const payload = this.latestPendingPayload;
@@ -129,8 +142,22 @@ class PostgresStorage {
              DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
             ['main', payload, Date.now()]
           );
+          this.lastError = null;
+          consecutiveFailures = 0;
         } catch (err) {
-          console.error('Failed to persist store to PostgreSQL:', err);
+          this.lastError = err instanceof Error ? err.message : String(err);
+          consecutiveFailures += 1;
+          console.error(
+            `Failed to persist store to PostgreSQL (attempt ${consecutiveFailures}):`,
+            err
+          );
+          if (this.latestPendingPayload === null) {
+            this.latestPendingPayload = payload;
+          }
+          if (consecutiveFailures >= 3) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 600 * consecutiveFailures));
         }
       }
     } finally {
