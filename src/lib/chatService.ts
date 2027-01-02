@@ -133,8 +133,13 @@ export async function removeAvatar(): Promise<PublicUser> {
 export async function fetchChats(): Promise<{
   chats: ChatDoc[];
   memberPrefs: Record<string, MemberPrefDoc>;
+  peerLastReadAt?: Record<string, number>;
 }> {
-  return apiRequest<{ chats: ChatDoc[]; memberPrefs: Record<string, MemberPrefDoc> }>('/api/chats');
+  return apiRequest<{
+    chats: ChatDoc[];
+    memberPrefs: Record<string, MemberPrefDoc>;
+    peerLastReadAt?: Record<string, number>;
+  }>('/api/chats');
 }
 
 export async function ensureSelfChat(_me: PublicUser): Promise<string> {

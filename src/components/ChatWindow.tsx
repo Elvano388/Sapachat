@@ -45,6 +45,7 @@ interface ChatWindowProps {
   memberCount: number;
   messages: MessageDoc[];
   isPeerOnline: boolean;
+  peerLastReadAt?: number;
   typing: TypingState | undefined;
   onBackMobile: () => void;
   onSendText: (text: string, replyTo?: { id: string; text: string; sender: string } | null) => Promise<void>;
@@ -90,6 +91,7 @@ export function ChatWindow({
   memberCount,
   messages,
   isPeerOnline,
+  peerLastReadAt = 0,
   typing,
   onBackMobile,
   onSendText,
@@ -756,9 +758,21 @@ export function ChatWindow({
                                   <span className="flex items-center gap-1 text-[10px]">
                                     {isStarred && <Star className="w-3 h-3 fill-current" />}
                                     <span>{formatTimeHHMM(msg.createdAt)}</span>
-                                    {isMine && !msg.deleted && (
-                                      <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
-                                    )}
+                                    {isMine && !msg.deleted && (() => {
+                                      const msgMs = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
+                                      const isRead =
+                                        chat.type === 'self' ||
+                                        (peerLastReadAt > 0 && msgMs > 0 && peerLastReadAt >= msgMs);
+                                      return (
+                                        <CheckCheck
+                                          className={`w-3.5 h-3.5 ${
+                                            isRead
+                                              ? 'text-[#53BDEB]'
+                                              : 'text-[#667781] dark:text-[#8696A0]'
+                                          }`}
+                                        />
+                                      );
+                                    })()}
                                   </span>
                                 </div>
                               </div>
@@ -839,9 +853,21 @@ export function ChatWindow({
                             {isStarred && <Star className="w-3 h-3 fill-current" />}
                             {msg.edited && !msg.deleted && <span className="mr-0.5 font-sans">diedit</span>}
                             <span>{formatTimeHHMM(msg.createdAt)}</span>
-                            {isMine && !msg.deleted && (
-                              <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
-                            )}
+                            {isMine && !msg.deleted && (() => {
+                              const msgMs = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
+                              const isRead =
+                                chat.type === 'self' ||
+                                (peerLastReadAt > 0 && msgMs > 0 && peerLastReadAt >= msgMs);
+                              return (
+                                <CheckCheck
+                                  className={`w-3.5 h-3.5 ${
+                                    isRead
+                                      ? 'text-[#53BDEB]'
+                                      : 'text-[#667781] dark:text-[#8696A0]'
+                                  }`}
+                                />
+                              );
+                            })()}
                           </div>
                         )}
                       </div>

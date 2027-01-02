@@ -67,6 +67,7 @@ interface ChatSidebarProps {
   selectedChatId: string | null;
   onSelectChat: (chatId: string) => void;
   memberPrefs: Record<string, MemberPrefDoc>;
+  peerLastReadAt?: Record<string, number>;
   directory: PublicUser[];
   savedContacts: SavedContactDoc[];
   onlineUids: Set<string>;
@@ -153,6 +154,7 @@ export function ChatSidebar({
   selectedChatId,
   onSelectChat,
   memberPrefs,
+  peerLastReadAt = {},
   directory,
   savedContacts,
   onlineUids,
@@ -1011,9 +1013,22 @@ export function ChatSidebar({
                                   </span>
                                 ) : (
                                   <>
-                                    {isMine && chat.lastMessageType !== 'system' && (
-                                      <CheckCheck className="w-4 h-4 text-[#53BDEB] shrink-0" />
-                                    )}
+                                    {isMine && chat.lastMessageType !== 'system' && (() => {
+                                      const lastMsgTime = toDate(chat.updatedAt)?.getTime() || 0;
+                                      const peerReadTime = peerLastReadAt[chat.id] || 0;
+                                      const isRead =
+                                        chat.type === 'self' ||
+                                        (peerReadTime > 0 && lastMsgTime > 0 && peerReadTime >= lastMsgTime);
+                                      return (
+                                        <CheckCheck
+                                          className={`w-4 h-4 shrink-0 ${
+                                            isRead
+                                              ? 'text-[#53BDEB]'
+                                              : 'text-[#667781] dark:text-[#8696A0]'
+                                          }`}
+                                        />
+                                      );
+                                    })()}
                                     {chat.lastMessageType === 'voice' && (
                                       <Mic className="w-3.5 h-3.5 shrink-0" />
                                     )}

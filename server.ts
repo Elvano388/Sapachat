@@ -1581,11 +1581,27 @@ async function startServer() {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 100);
     const prefs: Record<string, StoredMemberPref> = {};
+    const peerLastReadAt: Record<string, number> = {};
     for (const c of chats) {
       const pref = store.memberPrefs.find((p) => p.chatId === c.id && p.uid === me.uid);
       if (pref) prefs[c.id] = pref;
+      if (c.type === 'self') {
+        peerLastReadAt[c.id] = Date.now();
+      } else {
+        const others = c.participantIds.filter((uid) => uid !== me.uid);
+        if (others.length === 0) {
+          peerLastReadAt[c.id] = 0;
+        } else {
+          peerLastReadAt[c.id] = Math.min(
+            ...others.map((uid) => {
+              const otherPref = store.memberPrefs.find((p) => p.chatId === c.id && p.uid === uid);
+              return otherPref?.lastReadAt || 0;
+            })
+          );
+        }
+      }
     }
-    res.json({ chats, memberPrefs: prefs });
+    res.json({ chats, memberPrefs: prefs, peerLastReadAt });
   });
 
   app.post('/api/chats/self', requireAuth, (req: AuthedRequest, res) => {
@@ -1794,7 +1810,14 @@ async function startServer() {
       if (req.body?.markRead) pref.lastReadAt = now;
       pref.updatedAt = now;
     }
+    const shouldBroadcastRead = Boolean(req.body?.markRead);
     scheduleSave();
+    if (shouldBroadcastRead) {
+      const others = chat.participantIds.filter((uid) => uid !== me.uid);
+      if (others.length > 0) {
+        broadcastToUids(others, { type: 'sync:chats' });
+      }
+    }
     res.json({ pref });
   });
 

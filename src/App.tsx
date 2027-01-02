@@ -114,6 +114,7 @@ function SapaChatApp() {
   const [statuses, setStatuses] = useState<StatusDoc[]>([]);
   const [savedContacts, setSavedContacts] = useState<SavedContactDoc[]>([]);
   const [memberPrefs, setMemberPrefs] = useState<Record<string, MemberPrefDoc>>({});
+  const [peerLastReadAt, setPeerLastReadAt] = useState<Record<string, number>>({});
 
   const selectedChatIdRef = useRef<string | null>(null);
   selectedChatIdRef.current = selectedChatId;
@@ -465,6 +466,9 @@ function SapaChatApp() {
       const data = await fetchChats();
       setChats(data.chats);
       setMemberPrefs((prev) => ({ ...prev, ...data.memberPrefs }));
+      if (data.peerLastReadAt) {
+        setPeerLastReadAt(data.peerLastReadAt);
+      }
       setSelectedChatId((prev) =>
         prev && data.chats.some((c) => c.id === prev) ? prev : null
       );
@@ -553,6 +557,13 @@ function SapaChatApp() {
         case 'sync:messages':
           if (selectedChatIdRef.current === event.chatId) {
             void refreshMessages(event.chatId);
+            if (uid && document.visibilityState !== 'hidden') {
+              void upsertMemberPref(event.chatId, uid, undefined, { markRead: true })
+                .then((pref) => {
+                  setMemberPrefs((prev) => ({ ...prev, [event.chatId]: pref }));
+                })
+                .catch(() => {});
+            }
           }
           break;
         case 'sync:calls':
@@ -765,6 +776,7 @@ function SapaChatApp() {
           selectedChatId={selectedChatId}
           onSelectChat={(id) => openChat(id)}
           memberPrefs={memberPrefs}
+          peerLastReadAt={peerLastReadAt}
           directory={directory}
           savedContacts={savedContacts}
           onlineUids={onlineUids}
@@ -842,6 +854,7 @@ function SapaChatApp() {
                 memberCount={selectedChat.participantIds.length}
                 messages={messages}
                 isPeerOnline={Boolean(selectedPeer && onlineUids.has(selectedPeer.uid))}
+                peerLastReadAt={peerLastReadAt[selectedChat.id] || 0}
                 typing={typingByChat[selectedChat.id]}
                 onBackMobile={closeChat}
                 onSendText={async (text, replyTo) => {
