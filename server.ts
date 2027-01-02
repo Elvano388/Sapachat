@@ -185,6 +185,7 @@ interface StoredAdminSession {
 
 interface StoredTopUpSettings {
   qrFilename: string;
+  qrisPayload?: string;
   title: string;
   priceText: string;
   instructions: string;
@@ -207,6 +208,7 @@ interface DataStore {
 
 const DEFAULT_TOPUP_SETTINGS: StoredTopUpSettings = {
   qrFilename: '',
+  qrisPayload: '',
   title: 'Top Up Langganan VIP',
   priceText: '',
   instructions: 'Scan kode QR di atas untuk melakukan pembayaran, lalu konfirmasi kepada admin untuk mengaktifkan status VIP.',
@@ -258,6 +260,7 @@ function normalizeStore(parsed: Partial<DataStore>): DataStore {
     topUpSettings: parsed.topUpSettings
       ? {
           qrFilename: typeof parsed.topUpSettings.qrFilename === 'string' ? parsed.topUpSettings.qrFilename : '',
+          qrisPayload: typeof parsed.topUpSettings.qrisPayload === 'string' ? parsed.topUpSettings.qrisPayload.slice(0, 1000) : '',
           title:
             typeof parsed.topUpSettings.title === 'string' && parsed.topUpSettings.title.trim()
               ? parsed.topUpSettings.title
@@ -2727,6 +2730,7 @@ async function startServer() {
         : fs.existsSync(path.resolve(TOPUP_DIR, s.qrFilename)));
     return {
       qrImageURL: hasValidFile ? `/api/topup/qr/${s.qrFilename}` : '',
+      qrisPayload: s.qrisPayload || '',
       title: s.title || DEFAULT_TOPUP_SETTINGS.title,
       priceText: s.priceText || '',
       instructions: s.instructions || '',
@@ -2793,6 +2797,26 @@ async function startServer() {
     const title = clampString(req.body?.title, 80);
     const priceText = clampString(req.body?.priceText, 60);
     const instructions = clampString(req.body?.instructions, 500);
+
+    if (typeof req.body?.qrisPayload === 'string') {
+      const candidate = req.body.qrisPayload.trim();
+      if (candidate === '') {
+        s.qrisPayload = '';
+      } else if (
+        candidate.length >= 24 &&
+        candidate.length <= 1000 &&
+        candidate.startsWith('000201') &&
+        /^[\x20-\x7E]+$/.test(candidate) &&
+        /6304[0-9A-Fa-f]{4}$/.test(candidate)
+      ) {
+        s.qrisPayload = candidate;
+      } else {
+        res.status(400).json({
+          error: 'String QRIS tidak valid. Pastikan diawali 000201 dan diakhiri checksum CRC.',
+        });
+        return;
+      }
+    }
 
     s.title = title || DEFAULT_TOPUP_SETTINGS.title;
     s.priceText = priceText;

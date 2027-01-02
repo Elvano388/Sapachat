@@ -19,6 +19,15 @@ import {
 import { Avatar } from './Avatar';
 import { formatChatListTime } from '../lib/format';
 import {
+  convertStaticToDynamicQris,
+  decodeQrisFromImage,
+  formatRupiah,
+  getQrisMerchantName,
+  isValidQrisPayload,
+  parsePriceAmount,
+  renderQrDataUrl,
+} from '../lib/qris';
+import {
   LIMITS,
   type AdminOverviewResponse,
   type AdminStatusResponse,
@@ -103,6 +112,9 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
   const [topUpTitle, setTopUpTitle] = useState('Top Up Langganan VIP');
   const [topUpPrice, setTopUpPrice] = useState('');
   const [topUpInstructions, setTopUpInstructions] = useState('');
+  const [topUpQrisPayload, setTopUpQrisPayload] = useState('');
+  const [dynamicQrPreviewUrl, setDynamicQrPreviewUrl] = useState<string | null>(null);
+  const [detectingQris, setDetectingQris] = useState(false);
   const [savingTopUp, setSavingTopUp] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
   const [topUpMessage, setTopUpMessage] = useState<string | null>(null);
@@ -149,6 +161,7 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
       setTopUpTitle(topUpRes.topUp.title || 'Top Up Langganan VIP');
       setTopUpPrice(topUpRes.topUp.priceText || '');
       setTopUpInstructions(topUpRes.topUp.instructions || '');
+      setTopUpQrisPayload(topUpRes.topUp.qrisPayload || '');
     } catch (err) {
       const statusErr = (err as { status?: number }).status;
       if (statusErr === 401) {
@@ -201,6 +214,37 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
       void loadOverview(adminToken);
     }
   }, [adminToken, loadOverview]);
+
+  const dynamicQrInfo = useMemo(() => {
+    const raw = topUpQrisPayload.trim();
+    const amount = parsePriceAmount(topUpPrice);
+    if (!isValidQrisPayload(raw) || !amount) return null;
+    const payload = convertStaticToDynamicQris(raw, amount);
+    if (!payload) return null;
+    return {
+      payload,
+      amount,
+      merchantName: getQrisMerchantName(raw),
+    };
+  }, [topUpQrisPayload, topUpPrice]);
+
+  useEffect(() => {
+    if (!dynamicQrInfo) {
+      setDynamicQrPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void renderQrDataUrl(dynamicQrInfo.payload, 320)
+      .then((url) => {
+        if (!cancelled) setDynamicQrPreviewUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setDynamicQrPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dynamicQrInfo]);
 
   const handleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -388,11 +432,92 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
         throw new Error(data?.error || 'Gagal mengunggah foto QRIS.');
       }
       setTopUp(data.topUp);
-      setTopUpMessage('Foto QRIS berhasil diunggah.');
+      // Automatically extract EMVCo QRIS payload from the uploaded image
+      const decoded = await decodeQrisFromImage(file);
+      if (decoded && isValidQrisPayload(decoded)) {
+        setTopUpQrisPayload(decoded);
+        try {
+          const updated = await adminFetch<{ topUp: TopUpSettings }>(
+            '/api/admin/topup',
+            adminToken,
+            {
+              method: 'PATCH',
+              body: JSON.stringify({
+                title: topUpTitle,
+                priceText: topUpPrice,
+                instructions: topUpInstructions,
+                qrisPayload: decoded,
+              }),
+            }
+          );
+          setTopUp(updated.topUp);
+          const amt = parsePriceAmount(topUpPrice);
+          setTopUpMessage(
+            amt
+              ? `Foto QRIS berhasil diunggah & QRIS Dinamis aktif (${formatRupiah(amt)} otomatis terisi saat di-scan).`
+              : 'Foto QRIS & kode QRIS berhasil dideteksi. Isi harga nominal agar otomatis terisi saat di-scan.'
+          );
+        } catch {
+          setTopUpMessage(
+            'Foto QRIS diunggah & kode QRIS terdeteksi. Klik Simpan Pengaturan untuk mengaktifkan nominal otomatis.'
+          );
+        }
+      } else {
+        setTopUpMessage(
+          'Foto QRIS berhasil diunggah. Jika ingin nominal terisi otomatis, tempel string QRIS secara manual di kolom Data QRIS.'
+        );
+      }
     } catch (err) {
       setTopUpError(err instanceof Error ? err.message : 'Gagal mengunggah foto QRIS.');
     } finally {
       setUploadingQr(false);
+    }
+  };
+
+  const handleDetectQrisFromExisting = async () => {
+    if (!adminToken || !topUp?.qrImageURL) return;
+    setTopUpError(null);
+    setTopUpMessage(null);
+    setDetectingQris(true);
+    try {
+      const imgRes = await fetch(topUp.qrImageURL, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!imgRes.ok) {
+        throw new Error('Gagal membaca foto QRIS saat ini.');
+      }
+      const blob = await imgRes.blob();
+      const decoded = await decodeQrisFromImage(blob);
+      if (!decoded || !isValidQrisPayload(decoded)) {
+        throw new Error(
+          'Kode QRIS belum terbaca dari gambar. Coba unggah gambar QR yang lebih tajam atau tempel string QRIS manual.'
+        );
+      }
+      setTopUpQrisPayload(decoded);
+      const updated = await adminFetch<{ topUp: TopUpSettings }>(
+        '/api/admin/topup',
+        adminToken,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: topUpTitle,
+            priceText: topUpPrice,
+            instructions: topUpInstructions,
+            qrisPayload: decoded,
+          }),
+        }
+      );
+      setTopUp(updated.topUp);
+      const amt = parsePriceAmount(topUpPrice);
+      setTopUpMessage(
+        amt
+          ? `QRIS Dinamis aktif! Saat di-scan langsung muncul ${formatRupiah(amt)}.`
+          : 'Kode QRIS berhasil dideteksi. Isi harga nominal lalu klik Simpan Pengaturan.'
+      );
+    } catch (err) {
+      setTopUpError(err instanceof Error ? err.message : 'Gagal mendeteksi kode QRIS.');
+    } finally {
+      setDetectingQris(false);
     }
   };
 
@@ -432,6 +557,7 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
             title: topUpTitle,
             priceText: topUpPrice,
             instructions: topUpInstructions,
+            qrisPayload: topUpQrisPayload.trim(),
           }),
         }
       );
@@ -439,6 +565,7 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
       setTopUpTitle(res.topUp.title);
       setTopUpPrice(res.topUp.priceText);
       setTopUpInstructions(res.topUp.instructions);
+      setTopUpQrisPayload(res.topUp.qrisPayload || '');
       setTopUpMessage('Pengaturan halaman Langganan berhasil disimpan.');
     } catch (err) {
       setTopUpError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
@@ -1050,7 +1177,13 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
                   className="hidden"
                 />
                 <div className="aspect-square w-full max-w-[240px] rounded-2xl border border-dashed border-[#CBD2D9] dark:border-[#2A3942] bg-[#F8FAFB] dark:bg-[#202C33] flex items-center justify-center overflow-hidden p-3">
-                  {topUpQrPreview ? (
+                  {dynamicQrPreviewUrl ? (
+                    <img
+                      src={dynamicQrPreviewUrl}
+                      alt="Preview QRIS Dinamis"
+                      className="w-full h-full object-contain rounded-xl bg-white p-1"
+                    />
+                  ) : topUpQrPreview ? (
                     <img
                       src={topUpQrPreview}
                       alt="Preview QRIS Top Up"
@@ -1091,8 +1224,33 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
                   )}
                 </div>
                 <p className="text-[11px] text-[#667781] dark:text-[#8696A0]">
-                  Format JPG, PNG, atau WebP (maks. 5 MB)
+                  Format JPG, PNG, atau WebP (maks. 5 MB). Saat diunggah, kode QRIS otomatis dibaca agar nominal terisi otomatis.
                 </p>
+                {topUp?.qrImageURL && !dynamicQrInfo && (
+                  <button
+                    type="button"
+                    disabled={detectingQris}
+                    onClick={() => void handleDetectQrisFromExisting()}
+                    className="w-full h-9 px-3 rounded-lg bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#E2E6EA] dark:hover:bg-[#2A3942] text-[#008069] dark:text-[#00A884] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {detectingQris ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <QrCode className="w-3.5 h-3.5" />
+                    )}
+                    <span>Deteksi QRIS Otomatis</span>
+                  </button>
+                )}
+                {dynamicQrInfo && (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-[11px] text-emerald-700 dark:text-emerald-300 leading-relaxed">
+                    <p className="font-semibold">QRIS Dinamis Aktif</p>
+                    <p>
+                      Scan langsung muncul{' '}
+                      <span className="font-bold">{formatRupiah(dynamicQrInfo.amount)}</span>
+                      {dynamicQrInfo.merchantName ? ` · ${dynamicQrInfo.merchantName}` : ''}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <form onSubmit={(e) => void handleSaveTopUpInfo(e)} className="space-y-4">
@@ -1127,12 +1285,25 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
                     Catatan Pembayaran
                   </label>
                   <textarea
-                    rows={4}
+                    rows={3}
                     maxLength={500}
                     value={topUpInstructions}
                     onChange={(e) => setTopUpInstructions(e.target.value)}
                     placeholder="Contoh: Scan QRIS di atas lalu kirim bukti ke admin untuk aktivasi VIP."
                     className="w-full px-3 py-2.5 rounded-lg bg-[#F0F2F5] dark:bg-[#202C33] text-sm focus:outline-none focus:ring-2 focus:ring-[#00A884] resize-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#008069] dark:text-[#00A884] mb-1">
+                    Data QRIS Nominal Otomatis (otomatis dari foto / tempel manual)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={topUpQrisPayload}
+                    onChange={(e) => setTopUpQrisPayload(e.target.value)}
+                    placeholder="Otomatis terisi saat unggah foto QRIS (diawali 000201...)"
+                    className="w-full px-3 py-2 rounded-lg bg-[#F0F2F5] dark:bg-[#202C33] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#00A884] resize-none"
                   />
                 </div>
                 {topUpError && (

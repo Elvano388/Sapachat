@@ -86,6 +86,7 @@ export interface AdminStatusResponse {
 
 export interface TopUpSettings {
   qrImageURL: string;
+  qrisPayload?: string;
   title: string;
   priceText: string;
   instructions: string;

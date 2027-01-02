@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Crown, Loader2, QrCode, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, CheckCircle2, Crown, Loader2, QrCode, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuthMediaUrl } from '../hooks/useAuthMediaUrl';
+import {
+  convertStaticToDynamicQris,
+  formatRupiah,
+  getQrisMerchantName,
+  isValidQrisPayload,
+  parsePriceAmount,
+  renderQrDataUrl,
+} from '../lib/qris';
 import type { TopUpSettings } from '../types/chat';
 
 interface TopUpPageProps {
@@ -15,8 +23,42 @@ export function TopUpPage({ isVip, displayName, phone, onClose }: TopUpPageProps
   const [settings, setSettings] = useState<TopUpSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [dynamicQrDataUrl, setDynamicQrDataUrl] = useState<string | null>(null);
 
   const { url: qrBlobUrl } = useAuthMediaUrl(settings?.qrImageURL || '');
+
+  const dynamicInfo = useMemo(() => {
+    const raw = settings?.qrisPayload?.trim() || '';
+    const amount = parsePriceAmount(settings?.priceText);
+    if (!isValidQrisPayload(raw) || !amount) {
+      return null;
+    }
+    const payload = convertStaticToDynamicQris(raw, amount);
+    if (!payload) return null;
+    return {
+      payload,
+      amount,
+      merchantName: getQrisMerchantName(raw),
+    };
+  }, [settings?.qrisPayload, settings?.priceText]);
+
+  useEffect(() => {
+    if (!dynamicInfo) {
+      setDynamicQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void renderQrDataUrl(dynamicInfo.payload, 380)
+      .then((dataUrl) => {
+        if (!cancelled) setDynamicQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setDynamicQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dynamicInfo]);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -35,6 +77,8 @@ export function TopUpPage({ isVip, displayName, phone, onClose }: TopUpPageProps
     void loadSettings();
   }, [loadSettings]);
 
+  const hasAnyQr = Boolean(dynamicInfo || settings?.qrImageURL);
+
   return (
     <div className="fixed inset-0 z-40 bg-[#F0F2F5] dark:bg-[#0B141A] flex flex-col">
       <header className="h-16 shrink-0 bg-white dark:bg-[#111B21] border-b border-[#E9EDEF] dark:border-[#222E35] px-4 flex items-center justify-between gap-3">
@@ -52,7 +96,7 @@ export function TopUpPage({ isVip, displayName, phone, onClose }: TopUpPageProps
               Top Up Langganan
             </h1>
             <p className="text-[11px] text-[#667781] dark:text-[#8696A0] truncate">
-              Pembayaran melalui QR
+              {dynamicInfo ? 'QRIS Dinamis · Nominal otomatis' : 'Pembayaran melalui QR'}
             </p>
           </div>
         </div>
@@ -122,20 +166,56 @@ export function TopUpPage({ isVip, displayName, phone, onClose }: TopUpPageProps
                   )}
                 </div>
 
-                {settings?.qrImageURL ? (
-                  <div className="mx-auto max-w-[300px] bg-white p-3 rounded-2xl border border-[#E9EDEF] shadow-xs">
-                    {qrBlobUrl ? (
-                      <img
-                        src={qrBlobUrl}
-                        alt="Kode QR Top Up"
-                        className="w-full h-auto rounded-xl object-contain"
-                      />
-                    ) : (
-                      <div className="aspect-square flex items-center justify-center text-[#667781]">
-                        <Loader2 className="w-6 h-6 animate-spin text-[#008069]" />
+                {hasAnyQr ? (
+                  dynamicInfo ? (
+                    <div className="space-y-3">
+                      <div className="mx-auto max-w-[300px] bg-white p-4 rounded-2xl border border-[#E9EDEF] shadow-xs">
+                        <div className="flex items-center justify-between text-[11px] font-bold tracking-wide text-[#111B21] pb-2 border-b border-[#F0F2F5] mb-3">
+                          <span>QRIS</span>
+                          <span className="text-[#008069]">{formatRupiah(dynamicInfo.amount)}</span>
+                        </div>
+                        {dynamicInfo.merchantName && (
+                          <p className="text-xs font-semibold text-[#111B21] truncate mb-2">
+                            {dynamicInfo.merchantName}
+                          </p>
+                        )}
+                        {dynamicQrDataUrl ? (
+                          <img
+                            src={dynamicQrDataUrl}
+                            alt={`QRIS Dinamis ${formatRupiah(dynamicInfo.amount)}`}
+                            className="w-full h-auto rounded-lg object-contain"
+                          />
+                        ) : (
+                          <div className="aspect-square flex items-center justify-center text-[#667781]">
+                            <Loader2 className="w-6 h-6 animate-spin text-[#008069]" />
+                          </div>
+                        )}
+                        <p className="mt-2 text-[10px] font-medium text-[#667781]">
+                          Satu QRIS untuk semua e-wallet &amp; bank lokal
+                        </p>
                       </div>
-                    )}
-                  </div>
+                      <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Nominal {formatRupiah(dynamicInfo.amount)} terisi otomatis saat di-scan
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mx-auto max-w-[300px] bg-white p-3 rounded-2xl border border-[#E9EDEF] shadow-xs">
+                      {qrBlobUrl ? (
+                        <img
+                          src={qrBlobUrl}
+                          alt="Kode QR Top Up"
+                          className="w-full h-auto rounded-xl object-contain"
+                        />
+                      ) : (
+                        <div className="aspect-square flex items-center justify-center text-[#667781]">
+                          <Loader2 className="w-6 h-6 animate-spin text-[#008069]" />
+                        </div>
+                      )}
+                    </div>
+                  )
                 ) : (
                   <div className="mx-auto max-w-[280px] py-10 px-5 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] text-[#667781] dark:text-[#8696A0] flex flex-col items-center">
                     <QrCode className="w-10 h-10 opacity-50" />
