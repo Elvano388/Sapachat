@@ -11,7 +11,6 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
-  LogOut,
   MessageSquareText,
   Mic,
   MapPin,
@@ -1876,14 +1875,6 @@ export function ChatSidebar({
                     </span>
                     <ChevronRight className="w-4 h-4 text-[#667781] dark:text-[#8696A0]" />
                   </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="w-full h-10 px-3 rounded-lg flex items-center gap-2.5 text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  Buat identitas baru
                 </button>
               </div>
             </form>
