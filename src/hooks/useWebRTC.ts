@@ -580,6 +580,11 @@ export function useWebRTC(
         return;
       }
 
+      if (event.type === 'call:vip-required' && event.callId === snap.callId) {
+        finishCall(event.error || 'Fitur panggilan khusus pengguna VIP', 'ended', false, false);
+        return;
+      }
+
       if (event.type === 'call:ringing' && event.callId === snap.callId) {
         setCallState((prev) => (prev.phase === 'calling' ? { ...prev, phase: 'ringing' } : prev));
         return;

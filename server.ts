@@ -896,6 +896,15 @@ function setupWebSocketServer(server: http.Server) {
             return;
           }
           if (targetUid === sender.uid) return;
+          const latestCaller = store.users.find((u) => u.uid === sender.uid);
+          if (!latestCaller?.isVip) {
+            sendJson(ws, {
+              type: 'call:vip-required',
+              callId,
+              error: 'Fitur panggilan suara dan video khusus pengguna VIP.',
+            });
+            return;
+          }
           const chat = store.chats.find(
             (c) => c.id === chatId && c.participantIds.includes(sender.uid) && c.participantIds.includes(targetUid)
           );
@@ -2124,6 +2133,10 @@ async function startServer() {
 
   app.post('/api/calls', requireAuth, (req: AuthedRequest, res) => {
     const me = req.user!;
+    if (!me.isVip) {
+      res.status(403).json({ error: 'Fitur panggilan suara dan video khusus pengguna VIP.' });
+      return;
+    }
     const { callId, chatId, calleeId, calleeName, mode } = req.body || {};
     if (!isValidId(callId) || !isValidId(chatId) || !isValidId(calleeId)) {
       res.status(400).json({ error: 'Data panggilan tidak valid.' });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Check, MessageCircle, Video } from 'lucide-react';
+import { Copy, Check, Crown, MessageCircle, Video, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminPanel } from './components/AdminPanel';
 import { ChatSidebar } from './components/ChatSidebar';
@@ -102,6 +102,7 @@ function SapaChatApp() {
   const [showInfo, setShowInfo] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showTopUp, setShowTopUp] = useState(false);
+  const [vipCallPromptMode, setVipCallPromptMode] = useState<CallMode | null>(null);
   const [viewingStatus, setViewingStatus] = useState<StatusDoc | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
@@ -704,6 +705,10 @@ function SapaChatApp() {
   };
 
   const handleStartCallForChat = (chatId: string, peer: PublicUser, mode: CallMode) => {
+    if (!currentUser?.isVip) {
+      setVipCallPromptMode(mode);
+      return;
+    }
     void rtc.startCall(chatId, peer, mode);
   };
 
@@ -1011,6 +1016,59 @@ function SapaChatApp() {
         onFlipCamera={() => void rtc.flipCamera()}
         onToggleScreenShare={() => void rtc.toggleScreenShare()}
       />
+
+      {vipCallPromptMode && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setVipCallPromptMode(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#111B21] rounded-2xl border border-[#E9EDEF] dark:border-[#222E35] p-6 shadow-xl text-center relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setVipCallPromptMode(null)}
+              aria-label="Tutup"
+              className="absolute top-3 right-3 w-8 h-8 rounded-full flex items-center justify-center text-[#667781] dark:text-[#8696A0] hover:bg-[#F0F2F5] dark:hover:bg-[#202C33] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+              <Crown className="w-7 h-7" />
+            </div>
+            <h3 className="mt-4 text-base font-bold text-[#111B21] dark:text-[#E9EDEF]">
+              Fitur Khusus VIP
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#54656F] dark:text-[#AEBAC1]">
+              {vipCallPromptMode === 'video'
+                ? 'Panggilan video hanya tersedia untuk pengguna VIP / berlangganan.'
+                : 'Panggilan suara hanya tersedia untuk pengguna VIP / berlangganan.'}{' '}
+              Pengguna reguler tetap dapat mengirim pesan chat seperti biasa.
+            </p>
+            <div className="mt-5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVipCallPromptMode(null)}
+                className="flex-1 h-10 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#E2E6EA] dark:hover:bg-[#2A3942] text-xs font-semibold text-[#54656F] dark:text-[#AEBAC1] cursor-pointer transition-colors"
+              >
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVipCallPromptMode(null);
+                  openTopUpPage();
+                }}
+                className="flex-1 h-10 rounded-xl bg-[#008069] hover:bg-[#006B58] text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>Langganan VIP</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>

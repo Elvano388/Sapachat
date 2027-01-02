@@ -24,6 +24,7 @@ export type WsInboundEvent =
       fromPhotoURL: string;
     }
   | { type: 'call:offline'; callId: string; targetUid: string }
+  | { type: 'call:vip-required'; callId: string; error?: string }
   | { type: 'call:ringing'; callId: string; fromUid: string }
   | { type: 'call:accept'; callId: string; fromUid: string; fromName: string }
   | { type: 'call:reject'; callId: string; fromUid: string; reason?: string }
