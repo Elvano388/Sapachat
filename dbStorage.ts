@@ -2,9 +2,9 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
-export type MediaBucket = 'avatars' | 'voices' | 'statuses' | 'topup';
+export type MediaBucket = 'avatars' | 'voices' | 'statuses' | 'topup' | 'payments';
 
-const ALLOWED_BUCKETS = new Set<MediaBucket>(['avatars', 'voices', 'statuses', 'topup']);
+const ALLOWED_BUCKETS = new Set<MediaBucket>(['avatars', 'voices', 'statuses', 'topup', 'payments']);
 const SAFE_MEDIA_FILENAME_REGEX =
   /^[a-zA-Z0-9_-]+\.(jpg|png|webp|mp4|webm|mov|ogg|m4a|aac|wav|mp3)$/;
 

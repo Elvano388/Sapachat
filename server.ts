@@ -192,6 +192,21 @@ interface StoredTopUpSettings {
   updatedAt: number | null;
 }
 
+type StoredPaymentStatus = 'pending' | 'approved' | 'rejected';
+
+interface StoredPaymentRequest {
+  id: string;
+  uid: string;
+  amountText: string;
+  note: string;
+  proofFilename: string;
+  status: StoredPaymentStatus;
+  adminNote: string;
+  createdAt: number;
+  updatedAt: number;
+  reviewedAt: number | null;
+}
+
 interface DataStore {
   users: StoredUser[];
   sessions: StoredSession[];
@@ -204,6 +219,7 @@ interface DataStore {
   adminCredential?: StoredAdminCredential | null;
   adminSessions?: StoredAdminSession[];
   topUpSettings?: StoredTopUpSettings;
+  paymentRequests?: StoredPaymentRequest[];
 }
 
 const DEFAULT_TOPUP_SETTINGS: StoredTopUpSettings = {
@@ -228,6 +244,7 @@ function createEmptyStore(): DataStore {
     adminCredential: null,
     adminSessions: [],
     topUpSettings: { ...DEFAULT_TOPUP_SETTINGS },
+    paymentRequests: [],
   };
 }
 
@@ -273,6 +290,15 @@ function normalizeStore(parsed: Partial<DataStore>): DataStore {
           updatedAt: typeof parsed.topUpSettings.updatedAt === 'number' ? parsed.topUpSettings.updatedAt : null,
         }
       : { ...DEFAULT_TOPUP_SETTINGS },
+    paymentRequests: Array.isArray(parsed.paymentRequests)
+      ? parsed.paymentRequests.filter(
+          (p): p is StoredPaymentRequest =>
+            Boolean(p) &&
+            typeof p.id === 'string' &&
+            typeof p.uid === 'string' &&
+            (p.status === 'pending' || p.status === 'approved' || p.status === 'rejected')
+        )
+      : [],
   };
 }
 
@@ -2531,6 +2557,7 @@ async function startServer() {
       });
     const vipUsers = users.filter((u) => u.isVip).length;
     const blockedUsers = users.filter((u) => u.isBlocked).length;
+    const pendingPayments = (store.paymentRequests || []).filter((p) => p.status === 'pending').length;
     const persistent = pgStorage.isReady();
     res.json({
       stats: {
@@ -2540,6 +2567,7 @@ async function startServer() {
         blockedUsers,
         totalChats: store.chats.length,
         totalStatuses: store.statuses.filter((s) => s.expiresAt > Date.now()).length,
+        pendingPayments,
       },
       storage: {
         mode: persistent ? 'postgres' : 'file',
@@ -2895,6 +2923,279 @@ async function startServer() {
     await flushSaveAsync();
     removeTopUpQrFile(previous);
     res.json({ topUp: serializeTopUpSettings() });
+  });
+
+  // --- Subscription Payment Confirmations (User submit -> Admin approve/reject) ---
+  const PAYMENTS_DIR = path.resolve(DATA_DIR, 'payments');
+  if (!PAYMENTS_DIR.startsWith(DATA_DIR + path.sep)) {
+    throw new Error('Invalid PAYMENTS_DIR path');
+  }
+  const MAX_PAYMENT_PROOF_BYTES = 5 * 1024 * 1024;
+
+  function getPaymentRequestsList(): StoredPaymentRequest[] {
+    if (!Array.isArray(store.paymentRequests)) {
+      store.paymentRequests = [];
+    }
+    return store.paymentRequests;
+  }
+
+  function serializePaymentRequest(p: StoredPaymentRequest) {
+    const user = store.users.find((u) => u.uid === p.uid);
+    const hasProof =
+      Boolean(p.proofFilename) &&
+      TOPUP_FILE_REGEX.test(p.proofFilename) &&
+      (pgStorage.isReady()
+        ? pgStorage.hasMedia('payments', p.proofFilename)
+        : fs.existsSync(path.resolve(PAYMENTS_DIR, p.proofFilename)));
+    return {
+      id: p.id,
+      uid: p.uid,
+      displayName: user?.displayName || 'Pengguna',
+      handle: user?.username || '',
+      phone: user?.phone || '',
+      photoURL: user?.photoURL || '',
+      amountText: p.amountText || '',
+      note: p.note || '',
+      proofImageURL: hasProof ? `/api/topup/proof/${p.proofFilename}` : '',
+      status: p.status,
+      adminNote: p.adminNote || '',
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      reviewedAt: p.reviewedAt ?? null,
+    };
+  }
+
+  app.get('/api/topup/my-requests', requireAuth, (req: AuthedRequest, res) => {
+    const me = req.user!;
+    const list = getPaymentRequestsList()
+      .filter((p) => p.uid === me.uid)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20)
+      .map(serializePaymentRequest);
+    res.json({ requests: list });
+  });
+
+  app.post('/api/topup/requests', requireAuth, async (req: AuthedRequest, res) => {
+    if (!isAllowedOriginOrHeader(req)) {
+      res.status(403).json({ error: 'Permintaan tidak valid.' });
+      return;
+    }
+    const me = req.user!;
+    const list = getPaymentRequestsList();
+    if (list.some((p) => p.uid === me.uid && p.status === 'pending')) {
+      res.status(409).json({
+        error: 'Anda sudah mengirim konfirmasi pembayaran yang sedang menunggu persetujuan admin.',
+      });
+      return;
+    }
+    const note = clampString(req.body?.note, 240);
+    const s = getTopUpSettings();
+    const now = Date.now();
+    const entry: StoredPaymentRequest = {
+      id: makeSafeId('pay'),
+      uid: me.uid,
+      amountText: s.priceText || '',
+      note,
+      proofFilename: '',
+      status: 'pending',
+      adminNote: '',
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null,
+    };
+    list.push(entry);
+    await flushSaveAsync();
+    res.status(201).json({ request: serializePaymentRequest(entry) });
+  });
+
+  app.post(
+    '/api/topup/requests/:id/proof',
+    requireAuth,
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp', 'application/octet-stream'],
+      limit: MAX_PAYMENT_PROOF_BYTES,
+    }),
+    async (req: AuthedRequest, res) => {
+      if (!isAllowedOriginOrHeader(req)) {
+        res.status(403).json({ error: 'Permintaan tidak valid.' });
+        return;
+      }
+      const me = req.user!;
+      const reqId = req.params.id;
+      if (!isValidId(reqId)) {
+        res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+        return;
+      }
+      const entry = getPaymentRequestsList().find((p) => p.id === reqId && p.uid === me.uid);
+      if (!entry) {
+        res.status(404).json({ error: 'Data pembayaran tidak ditemukan.' });
+        return;
+      }
+      const body = req.body;
+      if (!Buffer.isBuffer(body) || body.length < 16) {
+        res.status(400).json({ error: 'File bukti pembayaran tidak valid atau kosong.' });
+        return;
+      }
+      if (body.length > MAX_PAYMENT_PROOF_BYTES) {
+        res.status(413).json({ error: 'Ukuran bukti pembayaran maksimal 5 MB.' });
+        return;
+      }
+      const detected = detectStatusMedia(body);
+      if (!detected || detected.mediaType !== 'image') {
+        res.status(400).json({ error: 'Format bukti pembayaran harus JPG, PNG, atau WebP.' });
+        return;
+      }
+      try {
+        const filename = `${makeSafeId('prf')}.${detected.ext}`;
+        if (pgStorage.isReady()) {
+          await pgStorage.putMedia('payments', filename, detected.mime, body);
+        } else {
+          if (!fs.existsSync(PAYMENTS_DIR)) {
+            fs.mkdirSync(PAYMENTS_DIR, { recursive: true });
+          }
+          const filePath = path.resolve(PAYMENTS_DIR, filename);
+          if (!filePath.startsWith(PAYMENTS_DIR + path.sep)) {
+            res.status(400).json({ error: 'Jalur file tidak valid.' });
+            return;
+          }
+          fs.writeFileSync(filePath, body);
+        }
+        entry.proofFilename = filename;
+        entry.updatedAt = Date.now();
+        await flushSaveAsync();
+        res.status(201).json({ request: serializePaymentRequest(entry) });
+      } catch (err) {
+        console.error('Payment proof upload error:', err);
+        res.status(500).json({ error: 'Gagal menyimpan bukti pembayaran.' });
+      }
+    }
+  );
+
+  app.get('/api/topup/proof/:filename', async (req, res) => {
+    const userToken = extractRawTokenFromHeaders(req.headers);
+    const adminToken = extractAdminBearerToken(req);
+    const userSession = userToken ? getUserByToken(userToken) : null;
+    const isAdmin = isValidAdminToken(adminToken);
+    if (!userSession && !isAdmin) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const { filename } = req.params;
+    if (!TOPUP_FILE_REGEX.test(filename)) {
+      res.status(400).json({ error: 'Nama file tidak valid.' });
+      return;
+    }
+    if (!isAdmin) {
+      const ownsFile = getPaymentRequestsList().some(
+        (p) => p.proofFilename === filename && p.uid === userSession?.uid
+      );
+      if (!ownsFile) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke bukti ini.' });
+        return;
+      }
+    }
+    const ext = path.extname(filename).toLowerCase();
+    if (pgStorage.isReady()) {
+      try {
+        const media = await pgStorage.getMedia('payments', filename);
+        if (!media) {
+          res.status(404).json({ error: 'Bukti pembayaran tidak ditemukan.' });
+          return;
+        }
+        res.setHeader('Content-Type', media.mime || TOPUP_EXT_MIME[ext] || 'application/octet-stream');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.send(media.data);
+      } catch (err) {
+        console.error('Payment proof read error:', err);
+        res.status(500).json({ error: 'Gagal memuat bukti pembayaran.' });
+      }
+      return;
+    }
+    const filePath = path.resolve(PAYMENTS_DIR, filename);
+    if (!filePath.startsWith(PAYMENTS_DIR + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Bukti pembayaran tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', TOPUP_EXT_MIME[ext] || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.sendFile(filePath);
+  });
+
+  app.get('/api/admin/payments', requireAdmin, (_req, res) => {
+    const order: Record<StoredPaymentStatus, number> = {
+      pending: 0,
+      approved: 1,
+      rejected: 2,
+    };
+    const payments = getPaymentRequestsList()
+      .map(serializePaymentRequest)
+      .sort((a, b) => {
+        if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
+        return b.createdAt - a.createdAt;
+      });
+    res.json({ payments });
+  });
+
+  app.post('/api/admin/payments/:id/approve', requireAdmin, async (req, res) => {
+    if (!isAllowedOriginOrHeader(req)) {
+      res.status(403).json({ error: 'Permintaan tidak valid.' });
+      return;
+    }
+    const paymentId = req.params.id;
+    if (!isValidId(paymentId)) {
+      res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+      return;
+    }
+    const entry = getPaymentRequestsList().find((p) => p.id === paymentId);
+    if (!entry) {
+      res.status(404).json({ error: 'Data pembayaran tidak ditemukan.' });
+      return;
+    }
+    const adminNote = clampString(req.body?.adminNote, 200);
+    const now = Date.now();
+    entry.status = 'approved';
+    entry.adminNote = adminNote;
+    entry.reviewedAt = now;
+    entry.updatedAt = now;
+
+    const target = store.users.find((u) => u.uid === entry.uid);
+    if (target) {
+      target.isVip = true;
+      target.updatedAt = now;
+    }
+    await flushSaveAsync();
+    broadcastAll({ type: 'sync:directory' });
+    res.json({
+      payment: serializePaymentRequest(entry),
+      user: target ? toAdminUserRow(target) : null,
+    });
+  });
+
+  app.post('/api/admin/payments/:id/reject', requireAdmin, async (req, res) => {
+    if (!isAllowedOriginOrHeader(req)) {
+      res.status(403).json({ error: 'Permintaan tidak valid.' });
+      return;
+    }
+    const paymentId = req.params.id;
+    if (!isValidId(paymentId)) {
+      res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+      return;
+    }
+    const entry = getPaymentRequestsList().find((p) => p.id === paymentId);
+    if (!entry) {
+      res.status(404).json({ error: 'Data pembayaran tidak ditemukan.' });
+      return;
+    }
+    const adminNote = clampString(req.body?.adminNote, 200);
+    const now = Date.now();
+    entry.status = 'rejected';
+    entry.adminNote = adminNote || 'Pembayaran tidak dapat diverifikasi.';
+    entry.reviewedAt = now;
+    entry.updatedAt = now;
+    await flushSaveAsync();
+    res.json({ payment: serializePaymentRequest(entry) });
   });
 
   const server = http.createServer(app);

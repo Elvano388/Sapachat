@@ -2,19 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import {
   ArrowLeft,
   Ban,
+  Check,
   CheckCircle2,
+  Clock,
   Crown,
   Database,
   Download,
   Loader2,
   LogOut,
   QrCode,
+  Receipt,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
   Users,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { formatChatListTime } from '../lib/format';
@@ -32,6 +37,8 @@ import {
   type AdminOverviewResponse,
   type AdminStatusResponse,
   type AdminUserRow,
+  type PaymentRequestDoc,
+  type PaymentRequestStatus,
   type TopUpSettings,
 } from '../types/chat';
 
@@ -39,9 +46,55 @@ interface AdminPanelProps {
   onBackToApp: () => void;
 }
 
-type AdminTab = 'vip' | 'subscription' | 'blocked';
+type AdminTab = 'payments' | 'vip' | 'subscription' | 'blocked';
 type VipFilter = 'all' | 'vip' | 'regular';
 type BlockFilter = 'all' | 'blocked' | 'active';
+type PaymentFilter = 'all' | PaymentRequestStatus;
+
+function AdminProofThumb({
+  url,
+  token,
+  onOpen,
+}: {
+  url: string;
+  token: string;
+  onOpen: (objectUrl: string) => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (cancelled || !blob) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setBlobUrl(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, token]);
+
+  if (!blobUrl) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(blobUrl)}
+      className="w-16 h-16 rounded-xl overflow-hidden border border-[#E9EDEF] dark:border-[#2A3942] bg-[#F8FAFB] dark:bg-[#202C33] shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+      title="Lihat bukti pembayaran"
+    >
+      <img src={blobUrl} alt="Bukti bayar" className="w-full h-full object-cover" />
+    </button>
+  );
+}
 
 async function adminFetch<T>(
   path: string,
@@ -127,6 +180,13 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
 
+  // Payment confirmation queue state
+  const [payments, setPayments] = useState<PaymentRequestDoc[]>([]);
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
+  const [processingPaymentId, setProcessingPaymentId] = useState<string | null>(null);
+  const [adminNotesById, setAdminNotesById] = useState<Record<string, string>>({});
+  const [proofLightboxUrl, setProofLightboxUrl] = useState<string | null>(null);
+
   const checkStatus = useCallback(async (token: string | null) => {
     setLoadingStatus(true);
     setAuthError(null);
@@ -152,11 +212,13 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
     setLoadingOverview(true);
     setDashboardError(null);
     try {
-      const [overviewRes, topUpRes] = await Promise.all([
+      const [overviewRes, topUpRes, paymentsRes] = await Promise.all([
         adminFetch<AdminOverviewResponse>('/api/admin/overview', token),
         adminFetch<{ topUp: TopUpSettings }>('/api/admin/topup', token),
+        adminFetch<{ payments: PaymentRequestDoc[] }>('/api/admin/payments', token),
       ]);
       setOverview(overviewRes);
+      setPayments(paymentsRes.payments);
       setTopUp(topUpRes.topUp);
       setTopUpTitle(topUpRes.topUp.title || 'Top Up Langganan VIP');
       setTopUpPrice(topUpRes.topUp.priceText || '');
@@ -610,6 +672,52 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
       });
   }, [overview, blockSearch, blockFilter]);
 
+  const filteredPayments = useMemo(() => {
+    if (paymentFilter === 'all') return payments;
+    return payments.filter((p) => p.status === paymentFilter);
+  }, [payments, paymentFilter]);
+
+  const pendingPaymentsCount = useMemo(
+    () => payments.filter((p) => p.status === 'pending').length,
+    [payments]
+  );
+
+  const handleReviewPayment = async (
+    payment: PaymentRequestDoc,
+    action: 'approve' | 'reject'
+  ) => {
+    if (!adminToken) return;
+    setProcessingPaymentId(payment.id);
+    setDashboardError(null);
+    try {
+      const adminNote = (adminNotesById[payment.id] || '').trim();
+      const res = await adminFetch<{
+        payment: PaymentRequestDoc;
+        user?: AdminUserRow | null;
+      }>(`/api/admin/payments/${encodeURIComponent(payment.id)}/${action}`, adminToken, {
+        method: 'POST',
+        body: JSON.stringify({ adminNote }),
+      });
+      setPayments((prev) => prev.map((p) => (p.id === payment.id ? res.payment : p)));
+      setAdminNotesById((prev) => {
+        const next = { ...prev };
+        delete next[payment.id];
+        return next;
+      });
+      await loadOverview(adminToken);
+    } catch (err) {
+      setDashboardError(
+        err instanceof Error
+          ? err.message
+          : action === 'approve'
+            ? 'Gagal menyetujui pembayaran.'
+            : 'Gagal menolak pembayaran.'
+      );
+    } finally {
+      setProcessingPaymentId(null);
+    }
+  };
+
   const handleDownloadBackup = async () => {
     if (!adminToken) return;
     setDownloadingBackup(true);
@@ -786,6 +894,12 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
   }
 
   const navItems: { id: AdminTab; label: string; icon: typeof Crown; badge?: number }[] = [
+    {
+      id: 'payments',
+      label: 'Konfirmasi Bayar',
+      icon: Receipt,
+      badge: pendingPaymentsCount > 0 ? pendingPaymentsCount : undefined,
+    },
     {
       id: 'vip',
       label: 'Edit Anggota VIP',
@@ -1476,7 +1590,200 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
             </section>
           </>
         )}
+        {/* TAB: KONFIRMASI PEMBAYARAN */}
+        {activeTab === 'payments' && (
+          <section className="bg-white dark:bg-[#111B21] border border-[#E9EDEF] dark:border-[#222E35] rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-[#E9EDEF] dark:border-[#222E35] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold">Konfirmasi Pembayaran Langganan</h2>
+                <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                  Setujui untuk langsung mengaktifkan status VIP pengguna, atau tolak jika pembayaran belum masuk.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: 'Semua' },
+                    { id: 'pending', label: `Menunggu (${pendingPaymentsCount})` },
+                    { id: 'approved', label: 'Disetujui' },
+                    { id: 'rejected', label: 'Ditolak' },
+                  ] as { id: PaymentFilter; label: string }[]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPaymentFilter(item.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      paymentFilter === item.id
+                        ? 'bg-[#008069] text-white'
+                        : 'bg-[#F0F2F5] dark:bg-[#202C33] text-[#54656F] dark:text-[#AEBAC1] hover:bg-[#E2E6EA] dark:hover:bg-[#2A3942]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loadingOverview && payments.length === 0 ? (
+              <div className="py-12 flex flex-col items-center justify-center text-[#667781] dark:text-[#8696A0]">
+                <Loader2 className="w-6 h-6 animate-spin text-[#008069]" />
+                <p className="mt-2 text-xs">Memuat daftar konfirmasi...</p>
+              </div>
+            ) : filteredPayments.length === 0 ? (
+              <div className="py-12 px-4 text-center text-[#667781] dark:text-[#8696A0]">
+                <Receipt className="w-8 h-8 mx-auto opacity-50" />
+                <p className="mt-2 text-sm font-medium text-[#111B21] dark:text-[#E9EDEF]">
+                  Belum ada konfirmasi pembayaran
+                </p>
+                <p className="mt-1 text-xs">
+                  Saat pengguna menekan &quot;Saya Sudah Bayar&quot; di menu Langganan, permintaannya akan muncul di sini.
+                </p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-[#F0F2F5] dark:divide-[#202C33]">
+                {filteredPayments.map((item) => {
+                  const isBusy = processingPaymentId === item.id;
+                  return (
+                    <li
+                      key={item.id}
+                      className="p-4 flex flex-col gap-3 hover:bg-[#F5F6F6]/70 dark:hover:bg-[#202C33]/40 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <Avatar
+                            name={item.displayName}
+                            src={item.photoURL}
+                            seed={item.uid}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-semibold truncate">{item.displayName}</p>
+                              {item.status === 'pending' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                  <Clock className="w-3 h-3" />
+                                  Menunggu
+                                </span>
+                              )}
+                              {item.status === 'approved' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Disetujui
+                                </span>
+                              )}
+                              {item.status === 'rejected' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                                  <XCircle className="w-3 h-3" />
+                                  Ditolak
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[#667781] dark:text-[#8696A0] mt-0.5">
+                              {item.phone ? `${item.phone} · ` : ''}
+                              {item.amountText ? `${item.amountText} · ` : ''}
+                              {formatChatListTime(new Date(item.createdAt))}
+                            </p>
+                            {item.note && (
+                              <p className="text-xs text-[#111B21] dark:text-[#E9EDEF] mt-1">
+                                Catatan user: <span className="font-medium">{item.note}</span>
+                              </p>
+                            )}
+                            {item.adminNote && (
+                              <p
+                                className={`text-xs mt-1 ${
+                                  item.status === 'rejected'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                Catatan admin: {item.adminNote}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {item.proofImageURL && adminToken && (
+                          <AdminProofThumb
+                            url={item.proofImageURL}
+                            token={adminToken}
+                            onOpen={setProofLightboxUrl}
+                          />
+                        )}
+                      </div>
+
+                      {item.status === 'pending' && (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={adminNotesById[item.id] || ''}
+                            onChange={(e) =>
+                              setAdminNotesById((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Catatan / alasan penolakan (opsional)"
+                            className="flex-1 h-9 px-3 rounded-lg bg-[#F0F2F5] dark:bg-[#202C33] text-xs focus:outline-none focus:ring-2 focus:ring-[#00A884]"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleReviewPayment(item, 'approve')}
+                              className="flex-1 sm:flex-none h-9 px-3.5 rounded-lg bg-[#008069] hover:bg-[#006B58] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Setujui</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleReviewPayment(item, 'reject')}
+                              className="flex-1 sm:flex-none h-9 px-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 border border-rose-200 dark:border-rose-800/50 disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Tolak</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
       </main>
+
+      {proofLightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setProofLightboxUrl(null)}
+        >
+          <div className="relative max-w-lg w-full" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setProofLightboxUrl(null)}
+              aria-label="Tutup bukti"
+              className="absolute -top-10 right-0 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={proofLightboxUrl}
+              alt="Bukti pembayaran"
+              className="w-full max-h-[80vh] object-contain rounded-2xl bg-white"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

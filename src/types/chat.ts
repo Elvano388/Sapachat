@@ -73,6 +73,7 @@ export interface AdminOverviewResponse {
     blockedUsers: number;
     totalChats: number;
     totalStatuses: number;
+    pendingPayments?: number;
   };
   storage?: AdminStorageStatus;
   users: AdminUserRow[];
@@ -91,6 +92,25 @@ export interface TopUpSettings {
   priceText: string;
   instructions: string;
   updatedAt: number | null;
+}
+
+export type PaymentRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentRequestDoc {
+  id: string;
+  uid: string;
+  displayName: string;
+  handle: string;
+  phone: string;
+  photoURL: string;
+  amountText: string;
+  note: string;
+  proofImageURL: string;
+  status: PaymentRequestStatus;
+  adminNote: string;
+  createdAt: number;
+  updatedAt: number;
+  reviewedAt: number | null;
 }
 
 export interface UserPrivateInfo {
