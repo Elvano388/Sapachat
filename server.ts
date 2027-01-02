@@ -905,6 +905,15 @@ function setupWebSocketServer(server: http.Server) {
             });
             return;
           }
+          const latestTarget = store.users.find((u) => u.uid === targetUid);
+          if (!latestTarget?.isVip) {
+            sendJson(ws, {
+              type: 'call:vip-required',
+              callId,
+              error: 'Panggilan hanya bisa dilakukan sesama pengguna VIP.',
+            });
+            return;
+          }
           const chat = store.chats.find(
             (c) => c.id === chatId && c.participantIds.includes(sender.uid) && c.participantIds.includes(targetUid)
           );
@@ -938,6 +947,14 @@ function setupWebSocketServer(server: http.Server) {
         case 'call:accept': {
           const { callId, targetUid } = data;
           if (!isValidId(callId) || !isValidId(targetUid)) return;
+          const latestAcceptor = store.users.find((u) => u.uid === sender.uid);
+          const latestCaller = store.users.find((u) => u.uid === targetUid);
+          if (!latestAcceptor?.isVip || !latestCaller?.isVip) {
+            const errMsg = 'Panggilan hanya bisa dilakukan sesama pengguna VIP.';
+            sendJson(ws, { type: 'call:vip-required', callId, error: errMsg });
+            sendToUid(targetUid, { type: 'call:vip-required', callId, error: errMsg });
+            return;
+          }
           sendToUid(targetUid, {
             type: 'call:accept',
             callId,
@@ -973,6 +990,14 @@ function setupWebSocketServer(server: http.Server) {
         case 'call:signal': {
           const { callId, targetUid, signal } = data;
           if (!isValidId(callId) || !isValidId(targetUid) || !signal || typeof signal !== 'object') {
+            return;
+          }
+          const latestSender = store.users.find((u) => u.uid === sender.uid);
+          const latestTarget = store.users.find((u) => u.uid === targetUid);
+          if (!latestSender?.isVip || !latestTarget?.isVip) {
+            const errMsg = 'Panggilan hanya bisa dilakukan sesama pengguna VIP.';
+            sendJson(ws, { type: 'call:vip-required', callId, error: errMsg });
+            sendToUid(targetUid, { type: 'call:vip-required', callId, error: errMsg });
             return;
           }
           sendToUid(targetUid, {
@@ -2163,6 +2188,11 @@ async function startServer() {
     const { callId, chatId, calleeId, calleeName, mode } = req.body || {};
     if (!isValidId(callId) || !isValidId(chatId) || !isValidId(calleeId)) {
       res.status(400).json({ error: 'Data panggilan tidak valid.' });
+      return;
+    }
+    const callee = store.users.find((u) => u.uid === calleeId);
+    if (!callee?.isVip) {
+      res.status(403).json({ error: 'Panggilan hanya bisa dilakukan sesama pengguna VIP.' });
       return;
     }
     const chat = store.chats.find(
